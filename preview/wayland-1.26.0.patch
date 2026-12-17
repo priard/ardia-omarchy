@@ -1,0 +1,179 @@
+--- a/src/wayland-client.c
++++ b/src/wayland-client.c
+@@ -60,6 +60,14 @@
+ 	int *fd_count;
+ };
+
++/* Shared-display file drops for Ardia. Only GPUI surfaces explicitly opt in.
++ * The file list is requested on drop, never on hover or clipboard selection. */
++typedef void (*ardia_drop_func)(uint64_t, wl_fixed_t, wl_fixed_t, int);
++struct ardia_target {
++	ardia_drop_func receive;
++	uint64_t token;
++};
++
+ struct wl_proxy {
+ 	struct wl_object object;
+ 	struct wl_display *display;
+@@ -71,8 +79,28 @@
+ 	uint32_t version;
+ 	const char * const *tag;
+ 	struct wl_list queue_link; /**< in struct wl_event_queue::proxy_list */
++	union {
++		struct ardia_target file_target; /* wl_surface */
++		struct {
++			bool uris, copy, selected, entering, retired;
++		} file_offer; /* wl_data_offer */
++		struct {
++			struct wl_data_offer *offer;
++			struct ardia_target target;
++			wl_fixed_t x, y;
++		} file_drag; /* wl_data_device */
++	};
+ };
+
++void wl_ardia_file_target_v1(struct wl_proxy *, uint64_t, ardia_drop_func);
++
++WL_EXPORT void
++wl_ardia_file_target_v1(struct wl_proxy *surface, uint64_t token, ardia_drop_func receive)
++{
++	if (surface && !strcmp(surface->object.interface->name, "wl_surface"))
++		surface->file_target = (struct ardia_target){ receive, token };
++}
++
+ struct wl_event_queue {
+ 	struct wl_list event_list;
+ 	struct wl_list proxy_list; /**< struct wl_proxy::queue_link */
+@@ -912,6 +940,21 @@
+
+ 	pthread_mutex_lock(&disp->mutex);
+
++	/* Chromium synchronously gives up an offer for a foreign surface.
++	 * Retire its listener with it. Keep the protocol object alive until
++	 * leave or drop, so crossing chrome cannot cancel the source drag. */
++	if (opcode == WL_DATA_OFFER_DESTROY && (flags & WL_MARSHAL_FLAG_DESTROY) &&
++	    !strcmp(proxy->object.interface->name, "wl_data_offer") &&
++	    proxy->file_offer.entering) {
++		proxy->object.implementation = NULL;
++		proxy->dispatcher = NULL;
++		proxy->user_data = NULL;
++		proxy->tag = NULL;
++		proxy->file_offer.retired = true;
++		pthread_mutex_unlock(&disp->mutex);
++		return NULL;
++	}
++
+ 	message = &proxy->object.interface->methods[opcode];
+ 	if (interface) {
+ 		new_proxy = create_outgoing_proxy(proxy, message,
+@@ -1692,11 +1735,91 @@
+ 	return 0;
+ }
+
++/* Match by wire name. Chromium and the Rust client can each have their
++ * own interface descriptors on this one display. */
++static struct wl_proxy *
++ardia_before_event(struct wl_proxy *proxy, struct wl_closure *event)
++{
++	const char *kind = proxy->object.interface->name;
++	const char *name = event->message->name;
++	union wl_argument *args = event->args;
++	struct wl_proxy *surface, *offer;
++	struct wl_data_offer *held;
++
++	if (strncmp(kind, "wl_data_", 8))
++		return NULL;
++	if (!strcmp(kind, "wl_data_offer")) {
++		if (!strcmp(name, "offer") && args[0].s &&
++		    !strcmp(args[0].s, "text/uri-list"))
++			proxy->file_offer.uris = true;
++		if (!strcmp(name, "source_actions"))
++			proxy->file_offer.copy = args[0].u & WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY;
++		if (!strcmp(name, "action"))
++			proxy->file_offer.selected = args[0].u == WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY;
++		return NULL;
++	}
++	if (strcmp(kind, "wl_data_device"))
++		return NULL;
++
++	held = proxy->file_drag.offer;
++	if (held && !strcmp(name, "motion")) {
++		proxy->file_drag.x = args[1].f;
++		proxy->file_drag.y = args[2].f;
++	}
++	if (held && (!strcmp(name, "leave") || !strcmp(name, "enter") ||
++		     !strcmp(name, "drop"))) {
++		int fds[2];
++		proxy->file_drag.offer = NULL;
++		/* finish requires a negotiated action. Never claim a move on
++		 * behalf of a surface that can only open copies. */
++		if (!strcmp(name, "drop") &&
++		    ((struct wl_proxy *)held)->file_offer.selected &&
++		    pipe2(fds, O_CLOEXEC) == 0) {
++			wl_data_offer_receive(held, "text/uri-list", fds[1]);
++			close(fds[1]);
++			wl_data_offer_finish(held);
++			proxy->file_drag.target.receive(proxy->file_drag.target.token,
++							proxy->file_drag.x, proxy->file_drag.y, fds[0]);
++		}
++		wl_data_offer_destroy(held);
++	}
++	if (strcmp(name, "enter"))
++		return NULL;
++	surface = (struct wl_proxy *)args[1].o;
++	offer = (struct wl_proxy *)args[4].o;
++	if (!surface || !surface->file_target.receive || !offer ||
++	    offer->version < 3 || !offer->file_offer.uris || !offer->file_offer.copy)
++		return NULL;
++
++	proxy->file_drag.target = surface->file_target;
++	proxy->file_drag.x = args[2].f;
++	proxy->file_drag.y = args[3].f;
++	offer->file_offer.entering = true;
++	return offer;
++}
++
++static void
++ardia_after_enter(struct wl_proxy *device, struct wl_proxy *offer, uint32_t serial)
++{
++	struct wl_data_offer *held = (struct wl_data_offer *)offer;
++	offer->file_offer.entering = false;
++	if (!offer->file_offer.retired)
++		return;
++	if (device->flags & WL_PROXY_FLAG_DESTROYED) {
++		wl_data_offer_destroy(held);
++		return;
++	}
++	device->file_drag.offer = held;
++	wl_data_offer_accept(held, serial, "text/uri-list");
++	wl_data_offer_set_actions(held, WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY,
++				  WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY);
++}
++
+ static void
+ dispatch_event(struct wl_display *display, struct wl_event_queue *queue)
+ {
+ 	struct wl_closure *closure;
+-	struct wl_proxy *proxy;
++	struct wl_proxy *proxy, *file_offer;
+ 	int opcode;
+ 	bool proxy_destroyed;
+
+@@ -1725,6 +1848,7 @@
+
+ 	pthread_mutex_unlock(&display->mutex);
+
++	file_offer = ardia_before_event(proxy, closure);
+ 	if (proxy->dispatcher) {
+ 		wl_closure_dispatch(closure, proxy->dispatcher,
+ 				    &proxy->object, opcode);
+@@ -1733,6 +1857,9 @@
+ 				  &proxy->object, opcode, proxy->user_data);
+ 	}
+
++	if (file_offer)
++		ardia_after_enter(proxy, file_offer, closure->args[0].u);
++
+ 	pthread_mutex_lock(&display->mutex);
+
+ 	destroy_queued_closure(closure);

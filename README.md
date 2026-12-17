@@ -39,9 +39,11 @@ These are screenshots of Ardia 0.2.51 in an isolated Wayland session. Click to e
 
 Websites keep their own styles. The integration leaves fonts, tab layout and the browser's appearance preference alone.
 
-### Wayland tab flashes and gray Settings backgrounds
+### Wayland file drops, tab flashes and Settings backgrounds
 
-We reproduced a solid-color flash between loaded pages in Ardia 0.2.51 with theme sync both enabled and disabled. A theme file cannot control when Chromium hides a page. An [optional Ardia 0.2.51 source patch](preview/README.md) keeps the outgoing page visible briefly during a switch and applies the palette to both outer Settings surfaces. It requires a separate browser UI build. After installing it, you can [use the normal Ardia icon and Omarchy shortcut](preview/README.md#use-the-normal-ardia-icon-and-omarchy-shortcut). The quick installer installs only the theme integration.
+In Ardia 0.2.51, a file drag can end as soon as the pointer crosses the sidebar on its way to a website. The [optional Wayland preview](preview/README.md) keeps that drag active and supports opening local files on a new tab. It also keeps the outgoing page visible briefly during tab switches and applies the palette to both outer Settings surfaces.
+
+The preview requires a separate browser UI build and a private copy of the Wayland client library. After installing it, you can [use the normal Ardia icon and Omarchy shortcut](preview/README.md#use-the-normal-ardia-icon-and-omarchy-shortcut). The quick installer installs only the theme integration.
 
 ## Commands
 

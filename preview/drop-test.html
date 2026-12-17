@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'">
+<title>Ardia file drop test</title>
+<style>
+  :root { color-scheme: light dark; font: 1rem/1.5 system-ui, sans-serif }
+  body { max-width: 38rem; margin: 2rem auto; padding: 0 1.25rem }
+  h1 { font-size: 1.4rem }
+  #zone, input { display: block; box-sizing: border-box; width: 100%; padding: 1rem;
+    min-height: 7rem; border: 2px dashed currentColor; border-radius: .75rem; font: inherit }
+  #zone.active { outline: 4px solid Highlight }
+  output { display: block; white-space: pre-wrap; overflow-wrap: anywhere; margin: .75rem 0 1.5rem }
+</style>
+<h1>Ardia file drop test</h1>
+<p>Drag a small file across the sidebar to each target. This local page checks that it can read the first byte. Nothing is uploaded.</p>
+<div id="zone">Drop files here to test a website drop zone.</div>
+<output id="drop-result">Waiting for files</output>
+<label for="picker">Native file input</label>
+<input type="file" id="picker" multiple>
+<output id="input-result" for="picker">Waiting for files</output>
+<script>
+  const zone = document.querySelector('#zone');
+  const picker = document.querySelector('#picker');
+
+  async function report(target, files, trusted) {
+    const result = document.querySelector(target);
+    result.textContent = 'Checking files…';
+    const rows = await Promise.all(Array.from(files, async file => {
+      try {
+        await file.slice(0, 1).arrayBuffer();
+        return file.name + ' (' + file.size + ' bytes) — readable';
+      } catch {
+        return file.name + ' — read failed';
+      }
+    }));
+    result.textContent = [trusted ? 'Trusted event' : 'Synthetic event', ...rows].join('\n');
+  }
+
+  document.addEventListener('dragover', event => {
+    if (event.target !== picker) event.preventDefault();
+    if (event.target === zone) {
+      zone.classList.add('active');
+      event.dataTransfer.dropEffect = 'copy';
+    }
+  });
+  zone.addEventListener('dragleave', () => zone.classList.remove('active'));
+  document.addEventListener('drop', event => {
+    if (event.target !== picker) event.preventDefault();
+    zone.classList.remove('active');
+    if (event.target === zone) report('#drop-result', event.dataTransfer.files, event.isTrusted);
+  });
+  picker.addEventListener('change', event => report('#input-result', picker.files, event.isTrusted));
+</script>
+</html>

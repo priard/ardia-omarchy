@@ -50,6 +50,25 @@ index 3b73429..f3f59ea 100644
              match placement.try_update(None, now, |frame| {
                  engine.set_tab_slot(engine_window, tab, frame, &[])
              }) {
+diff --git a/crates/ardia-ui/src/omnibox/view.rs b/crates/ardia-ui/src/omnibox/view.rs
+index 7becb0b..285d5c6 100644
+--- a/crates/ardia-ui/src/omnibox/view.rs
++++ b/crates/ardia-ui/src/omnibox/view.rs
+@@ -1108,6 +1108,14 @@ pub fn command_panel(c: &Chrome, panel: &CommandPanel) -> AnyElement {
+     let clip = pose.as_ref().and_then(|pose| pose.clip);
+     crate::content::web_slot::page_hole_shell(surface(c, variant).id("command-panel"), radius)
+         .debug_selector(|| "command-panel".into())
++        .when_some(
++            c.active.filter(|tab| live && tab.url.is_empty()),
++            |this, tab| {
++                this.on_drop(crate::window::page_overlays::new_tab_file_drop(
++                    &tab.id, c.emit,
++                ))
++            },
++        )
+         .opacity_group()
+         .absolute()
+         .left(px(left))
 diff --git a/crates/ardia-ui/src/settings/mod.rs b/crates/ardia-ui/src/settings/mod.rs
 index 675a11d..0f240ea 100644
 --- a/crates/ardia-ui/src/settings/mod.rs
@@ -81,7 +100,7 @@ index 675a11d..0f240ea 100644
                      .child(
                          div()
 diff --git a/crates/ardia-ui/src/window/browser_window.rs b/crates/ardia-ui/src/window/browser_window.rs
-index 69a70a7..3bb3b9e 100644
+index 69a70a7..c617568 100644
 --- a/crates/ardia-ui/src/window/browser_window.rs
 +++ b/crates/ardia-ui/src/window/browser_window.rs
 @@ -1001,6 +1001,16 @@ impl BrowserWindowView {
@@ -110,7 +129,24 @@ index 69a70a7..3bb3b9e 100644
                  let woken = self.wake_switch_hold_page(window, cx);
                  let keeps_a_page = self
                      .switch_hold
-@@ -4432,6 +4442,7 @@ impl BrowserWindowView {
+@@ -2938,6 +2948,16 @@ impl BrowserWindowView {
+             return;
+         }
+         let order = sections(&self.state, self.window_id.as_str()).ordered_tabs();
++        if let PaneOverlayMsg::DropOnNewTab { tab, inputs } = &msg
++            && self
++                .active_tab()
++                .is_some_and(|active| active.id == *tab && active.url.is_empty())
++            && inputs
++                .iter()
++                .any(|url| !crate::window::page_overlays::is_crx_input(url))
++        {
++            self.close_panel(window, cx);
++        }
+         let took_over = match &msg {
+             PaneOverlayMsg::TakeOverHandoff { tab, .. } => Some(tab.clone()),
+             _ => None,
+@@ -4432,6 +4452,7 @@ impl BrowserWindowView {
          &self,
          before: Vec<TabId>,
          shown_now: &[TabId],
@@ -118,7 +154,7 @@ index 69a70a7..3bb3b9e 100644
          cx: &App,
      ) -> Option<crate::window::switch_hold::SwitchHold> {
          let before = match &self.switch_hold {
-@@ -4471,13 +4482,22 @@ impl BrowserWindowView {
+@@ -4471,13 +4492,22 @@ impl BrowserWindowView {
                  }
              })
          });
@@ -148,7 +184,7 @@ index 69a70a7..3bb3b9e 100644
          ardia_telemetry::counts::count("tab_switch_pages_held");
          let ticket = self.host.tab_switch_ticket(&self.window_id, &hold.incoming);
          Some(hold.with_ticket(ticket))
-@@ -4570,7 +4590,18 @@ impl BrowserWindowView {
+@@ -4570,7 +4600,18 @@ impl BrowserWindowView {
              return None;
          }
          let now = crate::sidebar::motion_clock::now();
@@ -168,7 +204,7 @@ index 69a70a7..3bb3b9e 100644
          if settled != Settled::Holding {
              log::debug!(
                  "tab switch hold ended {settled:?} after {} ms",
-@@ -5226,6 +5257,10 @@ impl BrowserWindowView {
+@@ -5226,6 +5267,10 @@ impl BrowserWindowView {
                      live,
                      old.clone().map(|old| web(Some(old), None, None, None)),
                      &tab.id,
@@ -179,6 +215,56 @@ index 69a70a7..3bb3b9e 100644
                  );
              }
              live
+@@ -6609,6 +6654,17 @@ impl BrowserWindowView {
+                     deferred(
+                         div()
+                             .id("overlay-catcher")
++                            .when_some(
++                                chrome.active.filter(|tab| {
++                                    !catcher_occludes && command_bar_open && tab.url.is_empty()
++                                }),
++                                |this, tab| {
++                                    this.on_drop(crate::window::page_overlays::new_tab_file_drop(
++                                        &tab.id,
++                                        chrome.emit,
++                                    ))
++                                },
++                            )
+                             .absolute()
+                             .inset_0()
+                             .when(catcher_occludes, |this| this.occlude())
+diff --git a/crates/ardia-ui/src/window/page_overlays.rs b/crates/ardia-ui/src/window/page_overlays.rs
+index 9184bfd..71df911 100644
+--- a/crates/ardia-ui/src/window/page_overlays.rs
++++ b/crates/ardia-ui/src/window/page_overlays.rs
+@@ -625,16 +625,22 @@ fn drop_files_on_new_tab(
+         .detach();
+ }
+
++// Keep the new-tab target reachable when the command bar consumes pointer events.
++pub(crate) fn new_tab_file_drop(
++    tab: &TabId,
++    emit: &Emit,
++) -> impl Fn(&gpui::ExternalPaths, &mut gpui::Window, &mut gpui::App) + 'static {
++    let tab = tab.clone();
++    let emit = emit.clone();
++    move |paths, window, cx| drop_files_on_new_tab(paths.paths(), &tab, &emit, window, cx)
++}
++
+ pub fn new_tab_drop_area(body: AnyElement, tab: &TabId, emit: &Emit) -> AnyElement {
+-    let files_emit = emit.clone();
+-    let files_tab = tab.clone();
+     let items_emit = emit.clone();
+     let items_tab = tab.clone();
+     div()
+         .size_full()
+-        .on_drop(move |paths: &gpui::ExternalPaths, window, cx| {
+-            drop_files_on_new_tab(paths.paths(), &files_tab, &files_emit, window, cx)
+-        })
++        .on_drop(new_tab_file_drop(tab, emit))
+         .on_drop(move |items: &gpui::ExternalItems, window, cx| {
+             if !items.paths().is_empty() {
+                 return drop_files_on_new_tab(items.paths(), &items_tab, &items_emit, window, cx);
 diff --git a/crates/ardia-ui/src/window/switch_hold.rs b/crates/ardia-ui/src/window/switch_hold.rs
 index e4004ce..1cb62b5 100644
 --- a/crates/ardia-ui/src/window/switch_hold.rs
@@ -355,6 +441,20 @@ index e4004ce..1cb62b5 100644
      fn cold(mark: u64) -> Option<PageFrame> {
          Some(PageFrame {
              mark,
+diff --git a/third_party/gpui/gpui_linux/src/linux/wayland/client.rs b/third_party/gpui/gpui_linux/src/linux/wayland/client.rs
+index 6986aee..48e9a48 100644
+--- a/third_party/gpui/gpui_linux/src/linux/wayland/client.rs
++++ b/third_party/gpui/gpui_linux/src/linux/wayland/client.rs
+@@ -617,6 +617,9 @@ pub(crate) fn mapped_wayland_clients(maps: &str) -> Vec<String> {
+     found
+ }
+
++#[path = "shared_drop.rs"]
++pub(super) mod shared_drop;
++
+ fn load_wayland_client() -> anyhow::Result<()> {
+     let handle = unsafe { libc::dlopen(c"libwayland-client.so.0".as_ptr(), libc::RTLD_NOW) };
+     anyhow::ensure!(
 diff --git a/third_party/gpui/gpui_linux/src/linux/wayland/native_views.rs b/third_party/gpui/gpui_linux/src/linux/wayland/native_views.rs
 index 6a3873c..b0b6abe 100644
 --- a/third_party/gpui/gpui_linux/src/linux/wayland/native_views.rs
@@ -380,3 +480,199 @@ index 6a3873c..b0b6abe 100644
  pub fn wayland_shell_surfaces(surface: u64) -> Option<WaylandShellSurfaces> {
      SHELLS.with_borrow(|shells| shells.get(&surface).copied())
  }
+diff --git a/third_party/gpui/gpui_linux/src/linux/wayland/shared_drop.rs b/third_party/gpui/gpui_linux/src/linux/wayland/shared_drop.rs
+new file mode 100644
+index 0000000..726f3f7
+--- /dev/null
++++ b/third_party/gpui/gpui_linux/src/linux/wayland/shared_drop.rs
+@@ -0,0 +1,165 @@
++//! Accept local files dropped on a GPUI surface when Chromium owns the
++//! display's only data device. Chromium still handles its own page surfaces.
++use super::{WaylandClientStatePtr, get_window};
++use crate::linux::PIPE_READ_TIMEOUT;
++use collections::HashMap;
++use gpui::{ExternalPaths, FileDropEvent, PlatformInput, point, px};
++use http_client::Url;
++use std::{
++    cell::RefCell,
++    ffi::c_void,
++    io::Read,
++    os::fd::{AsRawFd, FromRawFd, RawFd},
++    sync::atomic::{AtomicU64, Ordering},
++    time::Instant,
++};
++use wayland_backend::client::ObjectId;
++
++thread_local! {
++    static TARGETS: RefCell<HashMap<u64, (ObjectId, WaylandClientStatePtr)>> = RefCell::default();
++}
++
++type Receiver = extern "C" fn(u64, i32, i32, RawFd);
++type Register = unsafe extern "C" fn(*mut c_void, u64, Receiver);
++
++pub(crate) fn register(surface: ObjectId, client: WaylandClientStatePtr) {
++    // The preview ships a private Wayland client with this optional extension.
++    // The stock library and separate-display windows keep their original path.
++    let register = unsafe {
++        let handle = libc::dlopen(
++            c"libwayland-client.so.0".as_ptr(),
++            libc::RTLD_NOW | libc::RTLD_NOLOAD,
++        );
++        if handle.is_null() {
++            return;
++        }
++        let symbol = libc::dlsym(handle, c"wl_ardia_file_target_v1".as_ptr());
++        libc::dlclose(handle);
++        if symbol.is_null() {
++            return;
++        }
++        std::mem::transmute::<*mut c_void, Register>(symbol)
++    };
++    static NEXT: AtomicU64 = AtomicU64::new(1);
++    let token = NEXT.fetch_add(1, Ordering::Relaxed);
++    // SAFETY: GPUI owns a live wl_surface and the same client library is
++    // loaded for the entire lifetime of the shared display.
++    unsafe { register(surface.as_ptr().cast(), token, on_drop) };
++    TARGETS.with_borrow_mut(|targets| {
++        targets.insert(token, (surface, client));
++    });
++}
++
++pub(crate) fn unregister(surface: &ObjectId) {
++    TARGETS.with_borrow_mut(|targets| targets.retain(|_, (id, _)| id != surface));
++}
++
++fn local_paths(data: &str) -> ExternalPaths {
++    ExternalPaths(
++        data.lines()
++            .filter(|line| !line.starts_with('#'))
++            .filter_map(|line| Url::parse(line).ok())
++            .filter(|url| {
++                url.scheme() == "file"
++                    && url.host_str().is_none()
++                    && url.query().is_none()
++                    && url.fragment().is_none()
++            })
++            .filter_map(|url| url.to_file_path().ok())
++            .filter(|path| path.is_absolute() && !path.as_os_str().as_encoded_bytes().contains(&0))
++            .collect(),
++    )
++}
++
++// A stalled or oversized source must not block the UI or grow memory without bound.
++fn read_files(mut pipe: std::fs::File) -> Option<ExternalPaths> {
++    const MAX_BYTES: usize = 1024 * 1024;
++    let deadline = Instant::now() + PIPE_READ_TIMEOUT;
++    let mut buffer = Vec::new();
++    let mut chunk = [0; 8192];
++    loop {
++        let mut poll = libc::pollfd {
++            fd: pipe.as_raw_fd(),
++            events: libc::POLLIN,
++            revents: 0,
++        };
++        let remaining = deadline.checked_duration_since(Instant::now())?;
++        // SAFETY: poll references one live descriptor owned by this task.
++        if unsafe { libc::poll(&mut poll, 1, remaining.as_millis() as i32) } <= 0 {
++            return None;
++        }
++        let n = pipe.read(&mut chunk).ok()?;
++        if n == 0 {
++            break;
++        }
++        if buffer.len() + n > MAX_BYTES {
++            return None;
++        }
++        buffer.extend_from_slice(&chunk[..n]);
++    }
++    let paths = local_paths(std::str::from_utf8(&buffer).ok()?);
++    (!paths.paths().is_empty()).then_some(paths)
++}
++
++extern "C" fn on_drop(token: u64, x: i32, y: i32, fd: RawFd) {
++    // SAFETY: the extension transfers its sole read end to this callback.
++    let pipe = unsafe { std::fs::File::from_raw_fd(fd) };
++    let Some((id, client)) = TARGETS.with_borrow(|targets| targets.get(&token).cloned()) else {
++        return;
++    };
++    let Some(common) = client
++        .0
++        .upgrade()
++        .and_then(|state| state.try_borrow().ok().map(|s| s.common.clone()))
++    else {
++        return;
++    };
++    let Ok(common) = common.try_borrow() else {
++        return;
++    };
++    let files = common
++        .background_executor
++        .spawn(async move { read_files(pipe) });
++    common
++        .foreground_executor
++        .spawn(async move {
++            let Some(paths) = files.await else {
++                return;
++            };
++            let Some(state) = client.0.upgrade() else {
++                return;
++            };
++            let Some(window) = state
++                .try_borrow_mut()
++                .ok()
++                .and_then(|mut s| get_window(&mut s, &id))
++            else {
++                return;
++            };
++            let position = point(px(x as f32 / 256.), px(y as f32 / 256.));
++            window.handle_input(PlatformInput::FileDrop(FileDropEvent::Entered {
++                position,
++                paths,
++            }));
++            window.handle_input(PlatformInput::FileDrop(FileDropEvent::Submit { position }));
++        })
++        .detach();
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn only_local_paths_survive_uri_list_decoding() {
++        let paths = local_paths(
++            "# comment\r\nfile:///tmp/%C5%BC%20%231.txt\r\nhttps://example.org/a\nfile://remote/etc/a\nfile:///bad%00name\nfile:///tmp/b",
++        );
++        assert_eq!(
++            paths.paths(),
++            &[
++                std::path::PathBuf::from("/tmp/ż #1.txt"),
++                std::path::PathBuf::from("/tmp/b")
++            ]
++        );
++    }
++}
+diff --git a/third_party/gpui/gpui_linux/src/linux/wayland/window.rs b/third_party/gpui/gpui_linux/src/linux/wayland/window.rs
+index 3910632..6d014fd 100644
+--- a/third_party/gpui/gpui_linux/src/linux/wayland/window.rs
++++ b/third_party/gpui/gpui_linux/src/linux/wayland/window.rs
+@@ -804,6 +804,7 @@ impl Drop for WaylandWindow {
+         }
+         self.0.native_views.detach_all();
+         if let Some(surface) = surface {
++            super::client::shared_drop::unregister(&self.0.surface().id());
+             super::forget_shell(surface);
+         }
+
+@@ -977,6 +978,12 @@ impl WaylandWindow {
+         }));
+         if let Some(shell) = shell {
+             super::remember_shell(shell);
++            if this.0.native_views.host().is_some() {
++                super::client::shared_drop::register(
++                    surface.id(),
++                    this.0.state.borrow().client.clone(),
++                );
++            }
+         }
+
+         // Kick things off

@@ -1,0 +1,2 @@
+# Unified diff context lines add one space before Wayland's indentation tabs.
+wayland-1.26.0.patch whitespace=-space-before-tab

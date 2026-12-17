@@ -7,6 +7,7 @@ Versions follow [Semantic Versioning](https://semver.org/). Release tags use the
 - Added an [experimental browser patch](preview/README.md) for Ardia 0.2.51, a separate Rust launcher and Wayland verification notes. It covers the Settings canvas, navigation background and blank frames during tab switches. The sync CLI and installer are unchanged.
 - Added optional routing through the normal Ardia desktop entry and Omarchy browser shortcuts. The launcher preserves URL arguments, respects a running stock session and falls back to the system browser after an upgrade.
 - Updated the Wayland preview to handle delayed responses when restoring sleeping tabs.
+- Fixed incoming file drags that stopped at the sidebar before reaching a web page in the Ardia 0.2.51 preview. Local files can also open on a new tab with suggestions visible. The preview uses a private Wayland client library and includes an offline drop test.
 
 ## [0.1.0](https://github.com/priard/ardia-omarchy/releases/tag/v0.1.0) — 2026-12-17
 
