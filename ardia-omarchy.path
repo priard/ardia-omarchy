@@ -1,0 +1,8 @@
+[Unit]
+Description=Detect Ardia startup for Omarchy colors
+
+[Path]
+PathChanged=%h/.local/share/ardia-gpui/ArdiaControl.sock
+
+[Install]
+WantedBy=default.target

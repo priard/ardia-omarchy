@@ -1,0 +1,7 @@
+[Unit]
+Description=Apply the current Omarchy palette to Ardia
+ConditionPathIsSocket=%h/.local/share/ardia-gpui/ArdiaControl.sock
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/ardia-omarchy startup

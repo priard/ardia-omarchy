@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-labelledby="title description">
+  <title id="title">Ardia for Omarchy</title>
+  <desc id="description">Three overlapping browser windows in warm gold, lavender and sea green above a navy grid.</desc>
+  <defs>
+    <radialGradient id="sky" cx="73%" cy="50%" r="74%">
+      <stop stop-color="#153852"/><stop offset="1" stop-color="#091a2b"/>
+    </radialGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M32 0H0V32" fill="none" stroke="#90bad8" stroke-opacity=".065"/>
+    </pattern>
+    <linearGradient id="land" x2="0" y2="1">
+      <stop stop-color="#ffce87"/><stop offset="1" stop-color="#ff895d"/>
+    </linearGradient>
+    <g id="frame">
+      <rect width="418" height="288" rx="22" fill="#091a2b" stroke="currentColor" stroke-width="2"/>
+      <rect x="1" y="1" width="416" height="286" rx="21" fill="currentColor" opacity=".095"/>
+      <g fill="currentColor"><circle cx="25" cy="24" r="4.3"/><circle cx="41" cy="24" r="4.3" opacity=".7"/><circle cx="57" cy="24" r="4.3" opacity=".45"/></g>
+      <rect x="97" y="12" width="308" height="264" rx="12" fill="#091a2b"/>
+      <g fill="currentColor"><rect x="12" y="61" width="72" height="28" rx="7" opacity=".23"/>
+        <circle cx="26" cy="75" r="4"/><rect x="37" y="72" width="36" height="6" rx="3"/>
+        <g opacity=".45">
+          <circle cx="26" cy="107" r="4"/><rect x="37" y="104" width="28" height="6" rx="3"/>
+          <circle cx="26" cy="139" r="4"/><rect x="37" y="136" width="37" height="6" rx="3"/>
+          <rect x="21" y="249" width="54" height="6" rx="3"/>
+        </g>
+      </g>
+    </g>
+  </defs>
+  <rect width="1280" height="640" fill="url(#sky)"/>
+  <rect width="1280" height="640" fill="url(#grid)"/>
+  <g fill="none" stroke="#88acb8" opacity=".13">
+    <circle cx="943" cy="322" r="298"/><circle cx="943" cy="322" r="359"/><circle cx="943" cy="322" r="419"/>
+  </g>
+  <g font-family="Inter, sans-serif">
+    <g transform="translate(78 103)" fill="#ffb471">
+      <path d="M0 0h9v24H0zM14 0h9v24h-9zM28 0h9v24h-9z" transform="skewX(-19)"/>
+      <text x="54" y="19" font-size="17" font-weight="650" letter-spacing="3.1">THEME SYNC</text>
+    </g>
+    <text x="66" y="268" font-size="128" font-weight="750" letter-spacing="-7" fill="#f3f5f2">Ardia</text>
+    <text x="72" y="359" font-size="74" font-weight="550" letter-spacing="-3.5" fill="#ffb471">for Omarchy</text>
+    <text x="76" y="437" font-size="26" letter-spacing="-.5" fill="#b3ccda">Your desktop palette, in your browser.</text>
+    <g transform="translate(77 513)">
+      <rect width="72" height="12" rx="6" fill="#ffb471"/>
+      <rect x="81" width="72" height="12" rx="6" fill="#ff7967"/>
+      <rect x="162" width="72" height="12" rx="6" fill="#d49de9"/>
+      <rect x="243" width="72" height="12" rx="6" fill="#71baff"/>
+      <rect x="324" width="72" height="12" rx="6" fill="#52d8cb"/>
+    </g>
+  </g>
+  <use href="#frame" transform="translate(739 85) rotate(-8 209 144)" color="#52d8cb"/>
+  <use href="#frame" transform="translate(717 167) rotate(-1 209 144)" color="#d49de9"/>
+  <g transform="translate(692 247) rotate(6 209 144)">
+    <use href="#frame" color="#ffb471"/>
+    <circle cx="252" cy="120" r="49" fill="url(#land)"/>
+    <path d="M98 197l80-62 58 47 64-31 105 53v60a12 12 0 0 1-12 12H110a12 12 0 0 1-12-12Z" fill="#204865"/>
+    <path d="M98 220l47-18 50 12 90-52 47 19 73-64v147a12 12 0 0 1-12 12H110a12 12 0 0 1-12-12Z" fill="#122e43"/>
+    <rect x="144" y="196" width="214" height="39" rx="19.5" fill="#091a2b" stroke="#ffb471"/>
+    <g stroke="#dae5e7" fill="none" stroke-width="2"><circle cx="164" cy="214" r="6"/><path d="M168 219l5 5"/></g>
+    <rect x="185" y="213" width="84" height="5" rx="2.5" fill="#89aaba"/>
+    <circle cx="337" cy="215.5" r="12" fill="#ffb471"/>
+    <path d="M331 215h11m-5-5 5 5-5 5" stroke="#091a2b" stroke-width="2" fill="none"/>
+  </g>
+</svg>

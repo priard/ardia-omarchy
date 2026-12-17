@@ -1,0 +1,2 @@
+#!/bin/bash
+exec "$HOME/.local/bin/ardia-omarchy" sync
