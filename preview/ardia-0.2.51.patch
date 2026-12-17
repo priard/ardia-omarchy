@@ -1,24 +1,51 @@
 diff --git a/crates/ardia-app/src/reconcile.rs b/crates/ardia-app/src/reconcile.rs
-index 3b73429..2391202 100644
+index 3b73429..f3f59ea 100644
 --- a/crates/ardia-app/src/reconcile.rs
 +++ b/crates/ardia-app/src/reconcile.rs
-@@ -1061,6 +1061,20 @@ impl AppCoordinator {
+@@ -1061,6 +1061,47 @@ impl AppCoordinator {
              let Some(placement) = placed.get_mut(&tab) else {
                  continue;
              };
 +            #[cfg(target_os = "linux")]
-+            if placement.is_visible()
-+                && let [(_, incoming)] = live
++            if let [(_, incoming)] = live
 +                && *incoming != tab
 +                && let Ok(native) = engine.native_window_handle(engine_window)
-+                && gpui_platform::wayland_shell_surfaces(native.handle().as_ptr() as u64).is_some()
++                && let Some(shell) =
++                    gpui_platform::wayland_shell_surfaces(native.handle().as_ptr() as u64)
 +            {
-+                *placement = SlotPlacement::Pending {
-+                    target: None,
-+                    attempts: 0,
-+                    waits: 0,
-+                    retry_at: now + Duration::from_millis(400),
-+                };
++                // Let the UI keep its outgoing surface only while it is actually on screen.
++                // Reactivating this slot cancels the pending hide in try_update.
++                match placement {
++                    SlotPlacement::Placed(_) => {
++                        *placement = SlotPlacement::Pending {
++                            target: None,
++                            attempts: 0,
++                            waits: 0,
++                            retry_at: now + Duration::from_millis(150),
++                        };
++                    }
++                    SlotPlacement::Pending {
++                        target: None,
++                        attempts: 0,
++                        waits,
++                        retry_at,
++                    } if now >= *retry_at
++                        && *waits < 300
++                        && self
++                            .side()
++                            .and_then(|side| side.try_borrow().ok())
++                            .and_then(|side| {
++                                side.views
++                                    .get(&tab)
++                                    .and_then(|view| std::ptr::NonNull::new(view.handle().as_ptr()))
++                            })
++                            .is_some_and(|view| shell.page_is_mapped(view)) =>
++                    {
++                        *waits += 1;
++                        *retry_at = now + PAGE_SLOT_RETRY_DELAY;
++                    }
++                    _ => {}
++                }
 +            }
              match placement.try_update(None, now, |frame| {
                  engine.set_tab_slot(engine_window, tab, frame, &[])
@@ -54,10 +81,44 @@ index 675a11d..0f240ea 100644
                      .child(
                          div()
 diff --git a/crates/ardia-ui/src/window/browser_window.rs b/crates/ardia-ui/src/window/browser_window.rs
-index 69a70a7..10f4006 100644
+index 69a70a7..3bb3b9e 100644
 --- a/crates/ardia-ui/src/window/browser_window.rs
 +++ b/crates/ardia-ui/src/window/browser_window.rs
-@@ -4471,13 +4471,22 @@ impl BrowserWindowView {
+@@ -1001,6 +1001,16 @@ impl BrowserWindowView {
+         let tab_details_only =
+             changed && !library_only && crate::window::panes::page_details_only(&self.state, &next);
+         let shown_before = changed.then(|| self.shown_page_ids());
++        // Restore clears the asleep flag before the renderer starts its navigation.
++        let waking = changed
++            && next
++                .active_tab(self.window_id.as_str())
++                .and_then(|tab| self.state.tab(tab.id.as_str()))
++                .is_some_and(|tab| {
++                    tab.page.is_asleep()
++                        || tab.live.discarded
++                        || tab.page.pending_restore().is_some()
++                });
+         self.state = next;
+         if changed
+             && topics.intersects(
+@@ -1023,7 +1033,7 @@ impl BrowserWindowView {
+             if before != shown_now {
+                 ardia_telemetry::counts::count("window_pages_shown_this_turn");
+                 window.draw_this_turn();
+-                self.switch_hold = self.begin_switch_hold(before, &shown_now, cx);
++                self.switch_hold = self.begin_switch_hold(before, &shown_now, waking, cx);
+                 let woken = self.wake_switch_hold_page(window, cx);
+                 let keeps_a_page = self
+                     .switch_hold
+@@ -4432,6 +4442,7 @@ impl BrowserWindowView {
+         &self,
+         before: Vec<TabId>,
+         shown_now: &[TabId],
++        waking: bool,
+         cx: &App,
+     ) -> Option<crate::window::switch_hold::SwitchHold> {
+         let before = match &self.switch_hold {
+@@ -4471,13 +4482,22 @@ impl BrowserWindowView {
                  }
              })
          });
@@ -74,7 +135,7 @@ index 69a70a7..10f4006 100644
 +                if self.state.window(self.window_id.as_str())?.profile_id != self.shown_profile {
 +                    return None;
 +                }
-+                crate::window::switch_hold::begin_wayland(&before, shown_now, now)?
++                crate::window::switch_hold::begin_wayland(&before, shown_now, waking, now)?
 +            } else {
 +                crate::window::switch_hold::begin(
 +                    &before,
@@ -87,43 +148,113 @@ index 69a70a7..10f4006 100644
          ardia_telemetry::counts::count("tab_switch_pages_held");
          let ticket = self.host.tab_switch_ticket(&self.window_id, &hold.incoming);
          Some(hold.with_ticket(ticket))
-@@ -4570,7 +4579,12 @@ impl BrowserWindowView {
+@@ -4570,7 +4590,18 @@ impl BrowserWindowView {
              return None;
          }
          let now = crate::sidebar::motion_clock::now();
 -        let settled = hold.settle(self.host.page_frame(&hold.incoming), now);
 +        let hold = self.switch_hold.as_mut()?;
 +        let settled = if hold.wayland {
-+            hold.settle_wayland(window.native_view_placements_shown(), now)
++            // A restored tab can have a committed history entry before its
++            // document arrives. Use early load progress as a fallback signal.
++            let pending = self.state.tab(hold.incoming.as_str()).is_some_and(|tab| {
++                tab.live.loading
++                    && (tab.live.progress < 0.5 || self.host.awaits_first_page(&hold.incoming))
++            });
++            hold.settle_wayland(window.native_view_placements_shown(), pending, now)
 +        } else {
 +            hold.settle(self.host.page_frame(&hold.incoming), now)
 +        };
          if settled != Settled::Holding {
              log::debug!(
                  "tab switch hold ended {settled:?} after {} ms",
+@@ -5226,6 +5257,10 @@ impl BrowserWindowView {
+                     live,
+                     old.clone().map(|old| web(Some(old), None, None, None)),
+                     &tab.id,
++                    self.switch_hold
++                        .as_ref()
++                        .filter(|hold| hold.show_loading(motion_clock::now()))
++                        .map(|_| chrome.p),
+                 );
+             }
+             live
 diff --git a/crates/ardia-ui/src/window/switch_hold.rs b/crates/ardia-ui/src/window/switch_hold.rs
-index e4004ce..dabd1eb 100644
+index e4004ce..1cb62b5 100644
 --- a/crates/ardia-ui/src/window/switch_hold.rs
 +++ b/crates/ardia-ui/src/window/switch_hold.rs
-@@ -16,6 +16,8 @@ pub struct SwitchHold {
+@@ -16,6 +16,9 @@ pub struct SwitchHold {
      since: Instant,
      released: bool,
      ticket: u64,
 +    pub(super) wayland: bool,
 +    placement_confirmed: bool,
++    waking: bool,
  }
 
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-@@ -73,10 +75,41 @@ pub fn begin(
+@@ -30,7 +33,12 @@ pub fn held_slot(incoming: &TabId) -> TabId {
+     TabId::new(format!("{incoming}{HELD_SUFFIX}"))
+ }
+
+-pub fn held_swap(live: AnyElement, held: Option<AnyElement>, incoming: &TabId) -> AnyElement {
++pub fn held_swap(
++    live: AnyElement,
++    held: Option<AnyElement>,
++    incoming: &TabId,
++    loading: Option<&crate::look::Palette>,
++) -> AnyElement {
+     let arriving = div().absolute().inset_0().opacity(0.).child(live);
+     let kept = div().absolute().inset_0().children(held);
+     let shield = div()
+@@ -39,6 +47,31 @@ pub fn held_swap(live: AnyElement, held: Option<AnyElement>, incoming: &TabId) -
+         .absolute()
+         .inset_0()
+         .occlude();
++    // Make long restores visibly non-interactive under the selected tab's address.
++    let shield = if let Some(p) = loading {
++        use crate::scale::px;
++        shield
++            .flex()
++            .items_center()
++            .justify_center()
++            .bg(gpui::black().opacity(0.42))
++            .child(
++                div()
++                    .flex()
++                    .items_center()
++                    .gap(px(9.))
++                    .px(px(16.))
++                    .py(px(10.))
++                    .rounded(px(18.))
++                    .bg(p.card)
++                    .text_color(p.text)
++                    .text_size(px(crate::primitives::tokens::type_size::small()))
++                    .child(crate::primitives::controls::spinner(14., p.accent))
++                    .child(crate::i18n::t("Loading…")),
++            )
++    } else {
++        shield
++    };
+     div()
+         .relative()
+         .size_full()
+@@ -73,10 +106,62 @@ pub fn begin(
          since: now,
          released: false,
          ticket: 0,
 +        wayland: false,
++        waking: false,
 +        placement_confirmed: false,
 +    })
 +}
 +
-+pub fn begin_wayland(before: &[TabId], now_shown: &[TabId], now: Instant) -> Option<SwitchHold> {
++pub fn begin_wayland(
++    before: &[TabId],
++    now_shown: &[TabId],
++    waking: bool,
++    now: Instant,
++) -> Option<SwitchHold> {
 +    let ([outgoing], [incoming]) = (before, now_shown) else {
 +        return None;
 +    };
@@ -135,17 +266,32 @@ index e4004ce..dabd1eb 100644
 +        released: false,
 +        ticket: 0,
 +        wayland: true,
++        waking,
 +        placement_confirmed: false,
      })
  }
 
  impl SwitchHold {
-+    pub fn settle_wayland(&mut self, shown: bool, now: Instant) -> Settled {
++    pub fn show_loading(&self, now: Instant) -> bool {
++        self.wayland && self.waking && self.held_for(now) >= Duration::from_millis(300)
++    }
++
++    pub fn settle_wayland(&mut self, shown: bool, pending: bool, now: Instant) -> Settled {
 +        let elapsed = self.held_for(now);
-+        if elapsed >= Duration::from_millis(300) {
++        // The compositor can acknowledge placement of an empty Chromium surface.
++        // On wake, allow time for the loading flag to arrive, then for a fresh frame.
++        self.waking |= pending;
++        let limit = if self.waking {
++            Duration::from_secs(15)
++        } else {
++            Duration::from_millis(300)
++        };
++        if elapsed >= limit {
 +            return Settled::TimedOut;
 +        }
-+        let ready = shown && elapsed >= SWITCH_ACTIVATE_AFTER;
++        let ready = shown
++            && elapsed >= SWITCH_ACTIVATE_AFTER
++            && (!self.waking || (!pending && elapsed >= Duration::from_millis(160)));
 +        if std::mem::replace(&mut self.placement_confirmed, ready) && ready {
 +            Settled::Drawn
 +        } else {
@@ -156,32 +302,81 @@ index e4004ce..dabd1eb 100644
      pub fn settle(&self, frame: Option<PageFrame>, now: Instant) -> Settled {
          match frame {
              None => Settled::Gone,
-@@ -125,6 +158,28 @@ mod tests {
+@@ -125,6 +210,52 @@ mod tests {
          TabId::new(id)
      }
 
 +    #[test]
 +    fn wayland_requires_consecutive_ready_frames_and_times_out() {
 +        let start = Instant::now();
-+        let mut hold = begin_wayland(&[tab("a")], &[tab("b")], start).unwrap();
++        let mut hold = begin_wayland(&[tab("a")], &[tab("b")], false, start).unwrap();
 +        let at = |ms| start + Duration::from_millis(ms);
-+        assert_eq!(hold.settle_wayland(true, at(1)), Settled::Holding);
-+        assert_eq!(hold.settle_wayland(true, at(41)), Settled::Holding);
-+        assert_eq!(hold.settle_wayland(false, at(52)), Settled::Holding);
-+        assert_eq!(hold.settle_wayland(true, at(67)), Settled::Holding);
-+        assert_eq!(hold.settle_wayland(true, at(84)), Settled::Drawn);
-+        let mut slow = begin_wayland(&[tab("a")], &[tab("b")], start).unwrap();
-+        assert_eq!(slow.settle_wayland(false, at(300)), Settled::TimedOut);
++        assert_eq!(hold.settle_wayland(true, false, at(1)), Settled::Holding);
++        assert_eq!(hold.settle_wayland(true, false, at(41)), Settled::Holding);
++        assert_eq!(hold.settle_wayland(false, false, at(52)), Settled::Holding);
++        assert_eq!(hold.settle_wayland(true, false, at(67)), Settled::Holding);
++        assert_eq!(hold.settle_wayland(true, false, at(84)), Settled::Drawn);
++        let mut slow = begin_wayland(&[tab("a")], &[tab("b")], false, start).unwrap();
++        assert_eq!(
++            slow.settle_wayland(false, false, at(300)),
++            Settled::TimedOut
++        );
++    }
++
++    #[test]
++    fn wayland_wake_waits_for_navigation_and_fresh_placements() {
++        let start = Instant::now();
++        let at = |ms| start + Duration::from_millis(ms);
++        let mut hold = begin_wayland(&[tab("a")], &[tab("b")], true, start).unwrap();
++        assert_eq!(hold.settle_wayland(true, false, at(55)), Settled::Holding);
++        assert_eq!(hold.settle_wayland(true, false, at(80)), Settled::Holding);
++        assert_eq!(hold.settle_wayland(true, true, at(2500)), Settled::Holding);
++        assert_eq!(hold.settle_wayland(true, false, at(2520)), Settled::Holding);
++        assert_eq!(hold.settle_wayland(true, false, at(2540)), Settled::Drawn);
++        let mut slow = begin_wayland(&[tab("a")], &[tab("b")], false, start).unwrap();
++        assert_eq!(slow.settle_wayland(true, true, at(50)), Settled::Holding);
++        assert!(!slow.show_loading(at(100)));
++        assert!(slow.show_loading(at(300)));
++        assert_eq!(slow.settle_wayland(true, true, at(6000)), Settled::Holding);
++        assert_eq!(
++            slow.settle_wayland(true, true, at(15000)),
++            Settled::TimedOut
++        );
 +    }
 +
 +    #[test]
 +    fn wayland_only_holds_one_page_over_another() {
 +        let now = Instant::now();
-+        assert!(begin_wayland(&[], &[tab("b")], now).is_none());
-+        assert!(begin_wayland(&[tab("a")], &[tab("a")], now).is_none());
-+        assert!(begin_wayland(&[tab("a")], &[tab("b"), tab("c")], now).is_none());
++        assert!(begin_wayland(&[], &[tab("b")], false, now).is_none());
++        assert!(begin_wayland(&[tab("a")], &[tab("a")], false, now).is_none());
++        assert!(begin_wayland(&[tab("a")], &[tab("b"), tab("c")], false, now).is_none());
 +    }
 +
      fn cold(mark: u64) -> Option<PageFrame> {
          Some(PageFrame {
              mark,
+diff --git a/third_party/gpui/gpui_linux/src/linux/wayland/native_views.rs b/third_party/gpui/gpui_linux/src/linux/wayland/native_views.rs
+index 6a3873c..b0b6abe 100644
+--- a/third_party/gpui/gpui_linux/src/linux/wayland/native_views.rs
++++ b/third_party/gpui/gpui_linux/src/linux/wayland/native_views.rs
+@@ -110,6 +110,20 @@ pub struct WaylandShellSurfaces {
+     pub toplevel: Option<NonNull<c_void>>,
+ }
+
++impl WaylandShellSurfaces {
++    pub fn page_is_mapped(&self, surface: NonNull<c_void>) -> bool {
++        let Some((owner, id)) = owner_of(surface.as_ptr() as usize) else {
++            return false;
++        };
++        owner.window_handle() == self.surface.as_ptr() as u64
++            && owner.views.try_borrow().is_ok_and(|views| {
++                views.iter().any(|view| {
++                    view.id == id && view.placement.is_some() && view.subsurface.is_some()
++                })
++            })
++    }
++}
++
+ pub fn wayland_shell_surfaces(surface: u64) -> Option<WaylandShellSurfaces> {
+     SHELLS.with_borrow(|shells| shells.get(&surface).copied())
+ }

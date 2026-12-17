@@ -41,7 +41,7 @@ Websites keep their own styles. The integration leaves fonts, tab layout and the
 
 ### Wayland tab flashes and gray Settings backgrounds
 
-We reproduced a solid-color flash between loaded pages in Ardia 0.2.51 with theme sync both enabled and disabled. A theme file cannot control when Chromium hides a page. An [optional Ardia 0.2.51 source patch](preview/README.md) keeps the outgoing page visible briefly during a switch and applies the palette to both outer Settings surfaces. It requires a separate browser UI build. The quick installer installs only the theme integration.
+We reproduced a solid-color flash between loaded pages in Ardia 0.2.51 with theme sync both enabled and disabled. A theme file cannot control when Chromium hides a page. An [optional Ardia 0.2.51 source patch](preview/README.md) keeps the outgoing page visible briefly during a switch and applies the palette to both outer Settings surfaces. It requires a separate browser UI build. After installing it, you can [use the normal Ardia icon and Omarchy shortcut](preview/README.md#use-the-normal-ardia-icon-and-omarchy-shortcut). The quick installer installs only the theme integration.
 
 ## Commands
 
