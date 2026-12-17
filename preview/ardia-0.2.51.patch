@@ -1,0 +1,187 @@
+diff --git a/crates/ardia-app/src/reconcile.rs b/crates/ardia-app/src/reconcile.rs
+index 3b73429..2391202 100644
+--- a/crates/ardia-app/src/reconcile.rs
++++ b/crates/ardia-app/src/reconcile.rs
+@@ -1061,6 +1061,20 @@ impl AppCoordinator {
+             let Some(placement) = placed.get_mut(&tab) else {
+                 continue;
+             };
++            #[cfg(target_os = "linux")]
++            if placement.is_visible()
++                && let [(_, incoming)] = live
++                && *incoming != tab
++                && let Ok(native) = engine.native_window_handle(engine_window)
++                && gpui_platform::wayland_shell_surfaces(native.handle().as_ptr() as u64).is_some()
++            {
++                *placement = SlotPlacement::Pending {
++                    target: None,
++                    attempts: 0,
++                    waits: 0,
++                    retry_at: now + Duration::from_millis(400),
++                };
++            }
+             match placement.try_update(None, now, |frame| {
+                 engine.set_tab_slot(engine_window, tab, frame, &[])
+             }) {
+diff --git a/crates/ardia-ui/src/settings/mod.rs b/crates/ardia-ui/src/settings/mod.rs
+index 675a11d..0f240ea 100644
+--- a/crates/ardia-ui/src/settings/mod.rs
++++ b/crates/ardia-ui/src/settings/mod.rs
+@@ -2564,6 +2564,10 @@ impl SettingsWindowView {
+         let searching = !self.query.trim().is_empty();
+         div()
+             .id("settings-nav")
++            .when(
++                self.look.theme.roles.panel != ardia_theme::tokens::roles(self.look.p.dark).panel,
++                |nav| nav.bg(self.look.p.panel),
++            )
+             .flex_none()
+             .w(px(NAV_WIDTH))
+             .h_full()
+@@ -2751,7 +2755,13 @@ impl SettingsWindowView {
+                     .h_full()
+                     .flex()
+                     .flex_col()
+-                    .bg(panes::window_fill(p.dark))
++                    .bg(
++                        if self.look.theme.roles.card != ardia_theme::tokens::roles(p.dark).card {
++                            crate::primitives::theme_bridge::hsla(self.look.theme.roles.card)
++                        } else {
++                            panes::window_fill(p.dark)
++                        },
++                    )
+                     .child(self.toolbar())
+                     .child(
+                         div()
+diff --git a/crates/ardia-ui/src/window/browser_window.rs b/crates/ardia-ui/src/window/browser_window.rs
+index 69a70a7..10f4006 100644
+--- a/crates/ardia-ui/src/window/browser_window.rs
++++ b/crates/ardia-ui/src/window/browser_window.rs
+@@ -4471,13 +4471,22 @@ impl BrowserWindowView {
+                 }
+             })
+         });
+-        let hold = crate::window::switch_hold::begin(
+-            &before,
+-            shown_now,
+-            outgoing_has_page,
+-            incoming_frame,
+-            crate::sidebar::motion_clock::now(),
+-        )?;
++        let now = crate::sidebar::motion_clock::now();
++        let hold =
++            if cx.compositor_name() == "Wayland" && outgoing_has_page && incoming_frame.is_none() {
++                if self.state.window(self.window_id.as_str())?.profile_id != self.shown_profile {
++                    return None;
++                }
++                crate::window::switch_hold::begin_wayland(&before, shown_now, now)?
++            } else {
++                crate::window::switch_hold::begin(
++                    &before,
++                    shown_now,
++                    outgoing_has_page,
++                    incoming_frame,
++                    now,
++                )?
++            };
+         ardia_telemetry::counts::count("tab_switch_pages_held");
+         let ticket = self.host.tab_switch_ticket(&self.window_id, &hold.incoming);
+         Some(hold.with_ticket(ticket))
+@@ -4570,7 +4579,12 @@ impl BrowserWindowView {
+             return None;
+         }
+         let now = crate::sidebar::motion_clock::now();
+-        let settled = hold.settle(self.host.page_frame(&hold.incoming), now);
++        let hold = self.switch_hold.as_mut()?;
++        let settled = if hold.wayland {
++            hold.settle_wayland(window.native_view_placements_shown(), now)
++        } else {
++            hold.settle(self.host.page_frame(&hold.incoming), now)
++        };
+         if settled != Settled::Holding {
+             log::debug!(
+                 "tab switch hold ended {settled:?} after {} ms",
+diff --git a/crates/ardia-ui/src/window/switch_hold.rs b/crates/ardia-ui/src/window/switch_hold.rs
+index e4004ce..dabd1eb 100644
+--- a/crates/ardia-ui/src/window/switch_hold.rs
++++ b/crates/ardia-ui/src/window/switch_hold.rs
+@@ -16,6 +16,8 @@ pub struct SwitchHold {
+     since: Instant,
+     released: bool,
+     ticket: u64,
++    pub(super) wayland: bool,
++    placement_confirmed: bool,
+ }
+
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -73,10 +75,41 @@ pub fn begin(
+         since: now,
+         released: false,
+         ticket: 0,
++        wayland: false,
++        placement_confirmed: false,
++    })
++}
++
++pub fn begin_wayland(before: &[TabId], now_shown: &[TabId], now: Instant) -> Option<SwitchHold> {
++    let ([outgoing], [incoming]) = (before, now_shown) else {
++        return None;
++    };
++    (outgoing != incoming).then(|| SwitchHold {
++        outgoing: Some(outgoing.clone()),
++        incoming: incoming.clone(),
++        mark: 0,
++        since: now,
++        released: false,
++        ticket: 0,
++        wayland: true,
++        placement_confirmed: false,
+     })
+ }
+
+ impl SwitchHold {
++    pub fn settle_wayland(&mut self, shown: bool, now: Instant) -> Settled {
++        let elapsed = self.held_for(now);
++        if elapsed >= Duration::from_millis(300) {
++            return Settled::TimedOut;
++        }
++        let ready = shown && elapsed >= SWITCH_ACTIVATE_AFTER;
++        if std::mem::replace(&mut self.placement_confirmed, ready) && ready {
++            Settled::Drawn
++        } else {
++            Settled::Holding
++        }
++    }
++
+     pub fn settle(&self, frame: Option<PageFrame>, now: Instant) -> Settled {
+         match frame {
+             None => Settled::Gone,
+@@ -125,6 +158,28 @@ mod tests {
+         TabId::new(id)
+     }
+
++    #[test]
++    fn wayland_requires_consecutive_ready_frames_and_times_out() {
++        let start = Instant::now();
++        let mut hold = begin_wayland(&[tab("a")], &[tab("b")], start).unwrap();
++        let at = |ms| start + Duration::from_millis(ms);
++        assert_eq!(hold.settle_wayland(true, at(1)), Settled::Holding);
++        assert_eq!(hold.settle_wayland(true, at(41)), Settled::Holding);
++        assert_eq!(hold.settle_wayland(false, at(52)), Settled::Holding);
++        assert_eq!(hold.settle_wayland(true, at(67)), Settled::Holding);
++        assert_eq!(hold.settle_wayland(true, at(84)), Settled::Drawn);
++        let mut slow = begin_wayland(&[tab("a")], &[tab("b")], start).unwrap();
++        assert_eq!(slow.settle_wayland(false, at(300)), Settled::TimedOut);
++    }
++
++    #[test]
++    fn wayland_only_holds_one_page_over_another() {
++        let now = Instant::now();
++        assert!(begin_wayland(&[], &[tab("b")], now).is_none());
++        assert!(begin_wayland(&[tab("a")], &[tab("a")], now).is_none());
++        assert!(begin_wayland(&[tab("a")], &[tab("b"), tab("c")], now).is_none());
++    }
++
+     fn cold(mark: u64) -> Option<PageFrame> {
+         Some(PageFrame {
+             mark,

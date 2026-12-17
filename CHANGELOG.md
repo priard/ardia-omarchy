@@ -2,6 +2,10 @@
 
 Versions follow [Semantic Versioning](https://semver.org/). Release tags use the form `vMAJOR.MINOR.PATCH`.
 
+## Unreleased
+
+- Added an [experimental browser patch](preview/README.md) for Ardia 0.2.51, a separate Rust launcher and Wayland verification notes. It covers the Settings canvas, navigation background and blank frames during tab switches. The sync CLI and installer are unchanged.
+
 ## [0.1.0](https://github.com/priard/ardia-omarchy/releases/tag/v0.1.0) — 2026-12-17
 
 First public release for x86-64 Omarchy.

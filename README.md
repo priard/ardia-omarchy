@@ -35,9 +35,13 @@ These are screenshots of Ardia 0.2.51 in an isolated Wayland session. Click to e
 
 - **Browser UI** — 85 theme entries per appearance cover tabs, fields, buttons, popovers, selection, status colors and more. The active mode uses Omarchy's palette. The opposite mode gets a derived variant with the same accent, so a different Ardia appearance remains readable.
 - **Profiles** — the sidebar inherits Omarchy's background on profiles with a stock look. Ardia adds its own tint. Manually edited backgrounds are preserved. Reset a profile to its stock look and run `ardia-omarchy sync` to include it again.
-- **Settings** — cards, search, labels, selected navigation items, checkboxes and switches use theme colors. Ardia 0.2.51 has a [fixed outer canvas](https://github.com/ardia-browser/ardia/blob/v0.2.51/crates/ardia-ui/src/settings/panes.rs#L150-L156) and a separate sidebar material. The [newer upstream implementation](https://github.com/ardia-browser/ardia/blob/749032e21eefcb8ef38b295b7436d16423cf4cc5/crates/ardia-ui/src/look.rs#L223-L230) derives the canvas from the panel color. Its release behavior has not been tested here.
+- **Settings** — cards, search, labels, selected navigation items, checkboxes and switches use theme colors. Ardia 0.2.51 has a [fixed outer canvas](https://github.com/ardia-browser/ardia/blob/v0.2.51/crates/ardia-ui/src/settings/panes.rs#L150-L156) and a separate sidebar material. In an isolated test, Ardia 0.2.52-nightly.5 also colored those two surfaces.
 
 Websites keep their own styles. The integration leaves fonts, tab layout and the browser's appearance preference alone.
+
+### Wayland tab flashes and gray Settings backgrounds
+
+We reproduced a solid-color flash between loaded pages in Ardia 0.2.51 with theme sync both enabled and disabled. A theme file cannot control when Chromium hides a page. An [optional Ardia 0.2.51 source patch](preview/README.md) keeps the outgoing page visible briefly during a switch and applies the palette to both outer Settings surfaces. It requires a separate browser UI build. The quick installer installs only the theme integration.
 
 ## Commands
 
